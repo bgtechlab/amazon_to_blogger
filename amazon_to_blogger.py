@@ -352,7 +352,7 @@ def scrape_product_details(url):
     data = {
         "title": "",
         "price": "Check Best Price",
-        "rating": "4.2 out of 5 stars",
+        "rating": "",
         "images": [],
         "bullets": "",
         "category": "Gadgets"
@@ -1179,7 +1179,6 @@ async def process_and_publish(buy_url):
         f"🔥 <b>New Review Alert!</b>\n\n"
         f"📦 <b>{short_name}</b>\n"
         f"🏷️ <b>Category:</b> {product['category']}\n"
-        f"⭐️ <b>Rating:</b> {product['rating']}\n"
         f"💰 <b>Price:</b> {product['price']}\n\n"
         f"📖 <b>Read Review:</b>\n{page_url}\n\n"
         f"🛒 <b>Buy on Store:</b>\n{buy_url}"
