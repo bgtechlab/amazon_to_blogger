@@ -1,4 +1,4 @@
-name: Auto Buying Guide
+name: Auto Product Review (guide fallback)
 
 on:
   # har slot (subah 8-12, sham 6-10 IST) me sirf ek post; GitHub late ho to agli baar ho jati hai
@@ -14,6 +14,8 @@ on:
     branches: [main]
     paths:
       - auto_guide.py
+      - auto_product.py
+      - amazon_to_blogger.py
       - .github/workflows/auto-guide.yml
 
 permissions:
@@ -44,7 +46,7 @@ jobs:
           cache: pip
           cache-dependency-path: bot/requirements.txt
       - run: pip install -r bot/requirements.txt pillow
-      - name: Buying guide
+      - name: Auto product review (Amazon search se), na mile to buying guide
         working-directory: site
         env:
           DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
@@ -55,4 +57,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           BUFFER_ACCESS_TOKEN: ${{ secrets.BUFFER_ACCESS_TOKEN }}
-        run: python ../bot/auto_guide.py
+          TECHGLOW_GH_TOKEN: ${{ secrets.TECHGLOW_GH_TOKEN }}
+          TECHGLOW_WORKFLOW: ${{ vars.TECHGLOW_WORKFLOW }}
+          PAGES_DEPLOY_WAIT: "90"
+        run: python ../bot/auto_product.py

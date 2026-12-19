@@ -1110,7 +1110,7 @@ def send_product_post_to_buffer(image_url, title, caption, buy_url):
 
 
 # ================= 6. MAIN PROCESS =================
-async def process_and_publish(buy_url):
+async def process_and_publish(buy_url, extra=None):
     product = scrape_product_details(buy_url)
     blocked_titles = {"", "Best Deal Online", "Amazon.in", "Online Shopping", "Flipkart store 2", "Robot Check"}
     if not product or product.get("title", "").strip() in blocked_titles:
@@ -1144,6 +1144,8 @@ async def process_and_publish(buy_url):
         "review_html": ai_data.get("review_html", ""),
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")
     }
+    if extra:
+        product_entry.update(extra)
 
     # 1. Save JSON
     save_to_products_json(product_entry)
