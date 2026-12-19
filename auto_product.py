@@ -25,6 +25,7 @@ import auto_guide
 REPEAT_GAP_DAYS = 14
 TRIES = 4  # ek slot me zyada se zyada itne product try karenge
 BLOCKED = ("robot check", "captcha", "automated access", "enter the characters you see below")
+DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -50,33 +51,50 @@ def pick_topic(products, today, trends):
 
 
 def parse_search(html):
-    """Search page se (asin, title) ki list, sponsored result chhodkar."""
+    """Search page se (asin, title) ki list, sponsored result chhodkar.
+    Pehle desktop layout (data-asin wale result div), na mile to kisi bhi /dp/ASIN link se."""
     soup = BeautifulSoup(html, "html.parser")
-    found = []
-    for div in soup.select('div[data-component-type="s-search-result"][data-asin]'):
+    found, seen = [], set()
+    for div in soup.select("div[data-asin]"):
         asin = (div.get("data-asin") or "").strip().upper()
-        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+        if not re.fullmatch(r"[A-Z0-9]{10}", asin) or asin in seen:
             continue
         classes = " ".join(div.get("class", []))
         if "AdHolder" in classes or "sponsored" in div.get_text(" ", strip=True).lower()[:200]:
             continue
         h2 = div.find("h2")
+        seen.add(asin)
         found.append((asin, h2.get_text(" ", strip=True) if h2 else ""))
+    if found:
+        return found
+    for a in soup.find_all("a", href=True):
+        m = re.search(r"/dp/([A-Z0-9]{10})", a["href"])
+        if not m or m.group(1) in seen or "sspa" in a["href"] or "/slredirect" in a["href"]:
+            continue
+        seen.add(m.group(1))
+        found.append((m.group(1), a.get_text(" ", strip=True)))
     return found
 
 
 def search_products(topic, tag):
     url = "https://www.amazon.in/s?" + urllib.parse.urlencode({"k": topic})
-    try:
-        res = requests.get(url, headers=HEADERS, timeout=25)
-    except requests.RequestException as e:
-        logging.warning("Amazon search fail: %s", type(e).__name__)
-        return []
-    head = res.text[:3000].lower()
-    if res.status_code >= 400 or any(m in head for m in BLOCKED):
-        logging.warning("Amazon search block/error: HTTP %s", res.status_code)
-        return []
-    return parse_search(res.text)
+    for label, ua in (("mobile", HEADERS["User-Agent"]), ("desktop", DESKTOP_UA)):
+        try:
+            res = requests.get(url, headers={**HEADERS, "User-Agent": ua}, timeout=25)
+        except requests.RequestException as e:
+            logging.warning("Amazon search fail (%s): %s", label, type(e).__name__)
+            continue
+        soup = BeautifulSoup(res.text, "html.parser")
+        title = soup.title.get_text(" ", strip=True)[:90] if soup.title else ""
+        head = res.text[:3000].lower()
+        found = parse_search(res.text)
+        logging.info("Amazon search [%s]: HTTP %s, %s bytes, title=%r, data-asin divs=%s, products=%s",
+                     label, res.status_code, len(res.text), title,
+                     len(soup.select("div[data-asin]")), len(found))
+        if res.status_code >= 400 or any(m in head for m in BLOCKED) or not found:
+            continue
+        return found
+    return []
 
 
 def used_asins(products):
