@@ -5,7 +5,7 @@ Har slot me:
   1. queue.txt ka agla naya link uthata hai (mausam/trend wale topic wale pehle)
   2. product page se jankari nikalkar review banata hai (amazon_to_blogger.process_and_publish)
   3. Buy link ko EarnKaro API se affiliate link me badalta hai (fail ho to asli link hi rehta hai)
-  4. queue khali ho ya koi link na bane to purani Buying Guide (auto_guide.py) bana deta hai
+  4. queue khali ho ya koi link na bane to us slot me kuch post nahi hota (Telegram par suchna aati hai)
 
 queue.txt ka format (har line me ek link; `#` wali lines ignore):
     https://www.amazon.in/dp/B0XXXXXXXX
@@ -142,8 +142,9 @@ def saved_this_slot(url, slot_key):
         return False
 
 
-def fallback_guide():
-    auto_guide.main()
+def skip_slot():
+    """Buying Guide band hai: queue se product na bane to is slot me kuch post nahi hota."""
+    print("Is slot me koi post nahi hui.")
     return 0
 
 
@@ -174,10 +175,10 @@ def main():
     print(f"Queue: {len(queue)} link, baaki (naye): {len(pending)}")
 
     if not pending:
-        print("Queue me naya link nahi -- Buying Guide banate hain.")
+        print("Queue me naya link nahi -- kuch post nahi hoga.")
         if not dry_run and slot == "subah":
-            auto_guide.notify("📭 queue.txt me naya link nahi bacha — aaj Buying Guide bani. Naye product links queue.txt me daal dijiye.")
-        return fallback_guide()
+            auto_guide.notify("📭 queue.txt में नया लिंक नहीं बचा — आज कोई पोस्ट नहीं बनी। नए प्रोडक्ट लिंक queue.txt में डाल दीजिए।")
+        return skip_slot()
 
     if any(t for t, _u in pending):
         trends = auto_guide.trending_terms()
@@ -200,9 +201,9 @@ def main():
         return 0
 
     if not ek_key:
-        print("EARNKARO_API_KEY set nahi hai -- queue ka link use nahi kiya, Buying Guide banate hain.")
-        auto_guide.notify("⚠️ GitHub Secret EARNKARO_API_KEY set nahi hai, isliye queue ka link use nahi hua. Secret daaliye.")
-        return fallback_guide()
+        print("EARNKARO_API_KEY set nahi hai -- queue ka link use nahi kiya.")
+        auto_guide.notify("⚠️ GitHub Secret EARNKARO_API_KEY सेट नहीं है, इसलिए queue का लिंक इस्तेमाल नहीं हुआ। Secret डाल दीजिए।")
+        return skip_slot()
 
     ek_failed = []
 
@@ -236,7 +237,8 @@ def main():
         state["failed"][k] = state["failed"].get(k, 0) + 1
         save_state(state)
         auto_guide.notify(f"⚠️ ये लिंक नहीं बन पाया (प्रोडक्ट पेज नहीं खुला, {state['failed'][k]}/{MAX_FAILS}):\n{url}")
-    return fallback_guide()
+    auto_guide.notify(f"⚠️ इस slot में कोई पोस्ट नहीं बनी: queue के {len(pending[:TRIES])} लिंक नहीं चले।")
+    return skip_slot()
 
 
 if __name__ == "__main__":
