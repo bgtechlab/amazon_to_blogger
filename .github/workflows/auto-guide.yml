@@ -46,11 +46,12 @@ jobs:
           cache: pip
           cache-dependency-path: bot/requirements.txt
       - run: pip install -r bot/requirements.txt pillow
-      - name: Auto product review (Amazon search se), na mile to buying guide
+      - name: queue.txt se product review (EarnKaro link), khali ho to buying guide
         working-directory: site
         env:
           DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
           AMAZON_TAG: ${{ vars.AMAZON_TAG }}
+          EARNKARO_API_KEY: ${{ secrets.EARNKARO_API_KEY }}
           SITE_BASE_URL: ${{ vars.SITE_BASE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

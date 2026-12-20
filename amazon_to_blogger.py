@@ -1110,12 +1110,16 @@ def send_product_post_to_buffer(image_url, title, caption, buy_url):
 
 
 # ================= 6. MAIN PROCESS =================
-async def process_and_publish(buy_url, extra=None):
+async def process_and_publish(buy_url, extra=None, affiliate_fn=None):
     product = scrape_product_details(buy_url)
     blocked_titles = {"", "Best Deal Online", "Amazon.in", "Online Shopping", "Flipkart store 2", "Robot Check"}
     if not product or product.get("title", "").strip() in blocked_titles:
         logging.error("❌ Product scraping failed (store ne block kiya ho sakta hai) — skip kar rahe hain.")
         return False
+
+    # Scrape asli link par hua; sabko dikhne wala (Buy) link affiliate_fn se badal sakta hai.
+    # Convert fail ho to asli link hi rehta hai.
+    shop_url = (affiliate_fn(buy_url) if affiliate_fn else None) or buy_url
 
     short_name = clean_product_name(product['title'])
     slug = re.sub(r'[^a-z0-9]+', '-', short_name.lower()).strip('-')
@@ -1137,7 +1141,7 @@ async def process_and_publish(buy_url, extra=None):
         "rating": product["rating"],
         "image": main_image,
         "images": product["images"],
-        "buy_url": buy_url,
+        "buy_url": shop_url,
         "pros": ai_data.get("pros", []),
         "cons": ai_data.get("cons", []),
         "specs": ai_data.get("specs", {}),
@@ -1183,7 +1187,7 @@ async def process_and_publish(buy_url, extra=None):
         f"🏷️ <b>Category:</b> {product['category']}\n"
         f"💰 <b>Price:</b> {product['price']}\n\n"
         f"📖 <b>Read Review:</b>\n{page_url}\n\n"
-        f"🛒 <b>Buy on Store:</b>\n{buy_url}"
+        f"🛒 <b>Buy on Store:</b>\n{shop_url}"
     )
     try:
         if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
@@ -1220,7 +1224,7 @@ async def process_and_publish(buy_url, extra=None):
         )
 
     # Pinterest ki 500-character limit ke andar same caption teeno platforms par rakho.
-    link_suffix = f"\n\n🛒 Buy here: {buy_url}\n📖 Read review: {page_url}"
+    link_suffix = f"\n\n🛒 Buy here: {shop_url}\n📖 Read review: {page_url}"
     pinterest_safe_limit = 480  # 20 characters ka safety margin
     caption_budget = max(0, pinterest_safe_limit - len(link_suffix))
     base_caption = social_caption.strip()
@@ -1236,7 +1240,7 @@ async def process_and_publish(buy_url, extra=None):
             image_url=main_image,
             title=short_name,
             caption=shared_caption,
-            buy_url=buy_url,
+            buy_url=shop_url,
         )
         if buffer_ok:
             logging.info("🎉 Same product image + caption Facebook, Instagram aur Pinterest ke Buffer queues mein add ho gaye.")

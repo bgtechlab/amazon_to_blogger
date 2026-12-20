@@ -1,9 +1,15 @@
 """
-Auto Product Review: mausam aur trend se vishay chunta hai, Amazon search se ASLI product
-dhoondhta hai (apne Associates tag ke saath) aur uska review banakar publish karta hai.
+Auto Product Review (link ki queue se).
 
-Agar Amazon search block kare ya koi product na mile, to purani tarah Buying Guide bana deta hai
-(auto_guide.py), taaki din ka slot khali na jaye.
+Har slot me:
+  1. queue.txt ka agla naya link uthata hai (mausam/trend wale topic wale pehle)
+  2. product page se jankari nikalkar review banata hai (amazon_to_blogger.process_and_publish)
+  3. Buy link ko EarnKaro API se affiliate link me badalta hai (fail ho to asli link hi rehta hai)
+  4. queue khali ho ya koi link na bane to purani Buying Guide (auto_guide.py) bana deta hai
+
+queue.txt ka format (har line me ek link; `#` wali lines ignore):
+    https://www.amazon.in/dp/B0XXXXXXXX
+    heater | https://www.flipkart.com/....
 
 Website repo (bgtech) ke folder me chalta hai. DRY_RUN=true par kuch publish nahi hota.
 """
@@ -13,148 +19,224 @@ import logging
 import os
 import re
 import sys
-import urllib.parse
-from datetime import datetime, timedelta
+import time
+from datetime import datetime
 
 import requests
-from bs4 import BeautifulSoup
 
 import amazon_to_blogger as bot
 import auto_guide
 
-REPEAT_GAP_DAYS = 14
-TRIES = 4  # ek slot me zyada se zyada itne product try karenge
-BLOCKED = ("robot check", "captcha", "automated access", "enter the characters you see below")
-DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
-}
+QUEUE_FILE = os.getenv("QUEUE_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "queue.txt")
+STATE_PATH = os.path.join("data", "queue_state.json")  # website repo me; kaun se link fail hue
+EARNKARO_URL = "https://ekaro-api.affiliaters.in/api/converter/public"
+TRIES = 3        # ek slot me zyada se zyada itne link try honge
+MAX_FAILS = 2    # itni baar fail hua link queue se hamesha ke liye skip
 
 
-def pick_topic(products, today, trends):
-    """Pehle trend wala, fir jo sabse purana (ya kabhi nahi) hua, fir mausami -- guide jaisa hi."""
-    last = {}
+def key_of(url):
+    """Ek hi product ke alag-alag link ek jaise pehchane jayein (ASIN / Flipkart pid)."""
+    m = re.search(r"/(?:dp|gp/product)/([A-Za-z0-9]{10})", url)
+    if m:
+        return "asin:" + m.group(1).upper()
+    m = re.search(r"[?&]pid=([A-Za-z0-9]+)", url)
+    if m and "flipkart" in url.lower():
+        return "fk:" + m.group(1).upper()
+    return url.split("#")[0].rstrip("/").lower()
+
+
+def parse_queue(text):
+    """[(topic, url)] -- duplicate aur `#` wali lines hata kar, queue ke kram me."""
+    items, seen = [], set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.search(r"https?://\S+", line)
+        if not m:
+            continue
+        url = m.group(0).rstrip(",;")
+        topic = line[:m.start()].replace("|", " ").strip()
+        k = key_of(url)
+        if k in seen:
+            continue
+        seen.add(k)
+        items.append((topic, url))
+    return items
+
+
+def used_keys(products):
+    keys = set()
     for p in products:
-        if p.get("auto_topic"):
-            last[p["auto_topic"]] = max(last.get(p["auto_topic"], ""), p.get("date", ""))
-    cutoff = (today - timedelta(days=REPEAT_GAP_DAYS)).strftime("%Y-%m-%d")
-    options = []
-    for order, (name, category, months, _points) in enumerate(auto_guide.TOPICS):
-        used = last.get(name, "")
-        if today.month not in months or used > cutoff:
-            continue
-        hit = any(name.lower() in t for t in trends)
-        options.append(((not hit, used, months == auto_guide.ALWAYS, order), name))
-    return min(options)[1] if options else None
+        for field in ("source_url", "buy_url"):
+            if p.get(field):
+                keys.add(key_of(p[field]))
+    return keys
 
 
-def parse_search(html):
-    """Search page se (asin, title) ki list, sponsored result chhodkar.
-    Pehle desktop layout (data-asin wale result div), na mile to kisi bhi /dp/ASIN link se."""
-    soup = BeautifulSoup(html, "html.parser")
-    found, seen = [], set()
-    for div in soup.select("div[data-asin]"):
-        asin = (div.get("data-asin") or "").strip().upper()
-        if not re.fullmatch(r"[A-Z0-9]{10}", asin) or asin in seen:
-            continue
-        classes = " ".join(div.get("class", []))
-        if "AdHolder" in classes or "sponsored" in div.get_text(" ", strip=True).lower()[:200]:
-            continue
-        h2 = div.find("h2")
-        seen.add(asin)
-        found.append((asin, h2.get_text(" ", strip=True) if h2 else ""))
-    if found:
-        return found
-    for a in soup.find_all("a", href=True):
-        m = re.search(r"/dp/([A-Z0-9]{10})", a["href"])
-        if not m or m.group(1) in seen or "sspa" in a["href"] or "/slredirect" in a["href"]:
-            continue
-        seen.add(m.group(1))
-        found.append((m.group(1), a.get_text(" ", strip=True)))
-    return found
-
-
-def search_products(topic, tag):
-    url = "https://www.amazon.in/s?" + urllib.parse.urlencode({"k": topic})
-    for label, ua in (("mobile", HEADERS["User-Agent"]), ("desktop", DESKTOP_UA)):
-        try:
-            res = requests.get(url, headers={**HEADERS, "User-Agent": ua}, timeout=25)
-        except requests.RequestException as e:
-            logging.warning("Amazon search fail (%s): %s", label, type(e).__name__)
-            continue
-        soup = BeautifulSoup(res.text, "html.parser")
-        title = soup.title.get_text(" ", strip=True)[:90] if soup.title else ""
-        head = res.text[:3000].lower()
-        found = parse_search(res.text)
-        logging.info("Amazon search [%s]: HTTP %s, %s bytes, title=%r, data-asin divs=%s, products=%s",
-                     label, res.status_code, len(res.text), title,
-                     len(soup.select("div[data-asin]")), len(found))
-        if res.status_code >= 400 or any(m in head for m in BLOCKED) or not found:
-            continue
-        return found
-    return []
-
-
-def used_asins(products):
-    return {m.upper() for p in products
-            for m in re.findall(r"/(?:dp|gp/product)/([A-Za-z0-9]{10})", p.get("buy_url", ""))}
-
-
-def main():
-    dry_run = os.getenv("DRY_RUN", "true").lower() != "false"
-    tag = os.getenv("AMAZON_TAG", "").strip()
-    now = datetime.now(auto_guide.IST)
-    today = now.strftime("%Y-%m-%d")
-    slot = next((n for n, (a, b) in auto_guide.SLOTS.items() if a <= now.hour < b), None)
-
-    with open(bot.PRODUCTS_JSON_PATH, encoding="utf-8") as f:
-        products = json.load(f)
-
-    if not dry_run:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+-21", tag):
-            print("AMAZON_TAG set nahi hai (jaise yourname-21) -- kuch publish nahi hoga.")
-            return 0
-        slot_key = f"{today} {slot}"
-        if not slot or any(p.get("guide_slot") == slot_key or p.get("auto_slot") == slot_key for p in products):
-            print(f"Kuch nahi karna: slot={slot}")
-            return 0
-
-    topic = pick_topic(products, now, auto_guide.trending_terms())
+def season_rank(topic, now, trends):
+    """0 = abhi ke mausam/trend ka topic, 1 = topic nahi diya ya anjaan, 2 = doosre mausam ka."""
     if not topic:
-        print("Is mahine ke saare vishay haal me ho chuke hain -- guide try karte hain.")
-        return fallback_guide()
-    print(f"Vishay: {topic}")
-
-    taken = used_asins(products)
-    candidates = [(a, t) for a, t in search_products(topic, tag) if a not in taken][:TRIES]
-    print("Candidates:", [f"{a} {t[:40]}" for a, t in candidates])
-    if not candidates:
-        print("Amazon se product nahi mila -- guide banate hain.")
-        return fallback_guide()
-    if dry_run:
-        print("DRY RUN: kuch publish nahi hua.")
+        return 1
+    t = topic.lower()
+    in_season = [n.lower() for n, _c, months, _p in auto_guide.TOPICS if now.month in months]
+    off_season = [n.lower() for n, _c, months, _p in auto_guide.TOPICS if now.month not in months]
+    if any(t in tr for tr in trends) or any(t in n or n in t for n in in_season):
         return 0
+    if any(t in n or n in t for n in off_season):
+        return 2
+    return 1
 
-    extra = {"auto_topic": topic, "auto_slot": f"{today} {slot}"}
-    for asin, title in candidates:
-        url = f"https://www.amazon.in/dp/{asin}?tag={tag}"
+
+def load_state():
+    try:
+        with open(STATE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data.get("failed"), dict) else {"failed": {}}
+    except (OSError, ValueError):
+        return {"failed": {}}
+
+
+def save_state(state):
+    os.makedirs("data", exist_ok=True)
+    with open(STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, ensure_ascii=False)
+
+
+def earnkaro_link(url, api_key):
+    """url ko EarnKaro affiliate link me badalta hai. Fail par None (key kabhi log nahi hoti)."""
+    for attempt in range(2):
         try:
-            ok = asyncio.run(bot.process_and_publish(url, extra=extra))
-        except Exception as e:  # ek product ki galti se poora slot na jaye
-            logging.error("Product fail (%s): %s", asin, type(e).__name__)
-            ok = False
-        if ok:
-            return 0
-        logging.warning("Ye product nahi bana (%s), agla try kar rahe hain", asin)
-    auto_guide.notify(f"⚠️ {topic}: {len(candidates)} product try hue, koi nahi bana -- guide banate hain.")
-    return fallback_guide()
+            res = requests.post(
+                EARNKARO_URL,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"deal": url, "convert_option": "convert_only"},
+                timeout=25,
+            )
+        except requests.RequestException as e:
+            logging.warning("EarnKaro request fail: %s", type(e).__name__)
+            time.sleep(3)
+            continue
+        if res.status_code == 200:
+            try:
+                data = res.json()
+            except ValueError:
+                data = {}
+            found = re.search(r"https?://\S+", str(data.get("data", ""))) if data.get("success") == 1 else None
+            if found and found.group(0) != url:
+                return found.group(0)
+            logging.warning("EarnKaro: link badla nahi / jawab alag tha")
+            return None
+        logging.warning("EarnKaro HTTP %s: %s", res.status_code, (res.text or "")[:150])
+        if res.status_code in (400, 401):  # dobara try se fayda nahi (store nahi / key galat)
+            return None
+        time.sleep(3)
+    return None
+
+
+def saved_this_slot(url, slot_key):
+    try:
+        with open(bot.PRODUCTS_JSON_PATH, encoding="utf-8") as f:
+            return any(p.get("source_url") == url and p.get("auto_slot") == slot_key for p in json.load(f))
+    except (OSError, ValueError):
+        return False
 
 
 def fallback_guide():
     auto_guide.main()
     return 0
+
+
+def main():
+    dry_run = os.getenv("DRY_RUN", "true").lower() != "false"
+    ek_key = os.getenv("EARNKARO_API_KEY", "").strip()
+    now = datetime.now(auto_guide.IST)
+    today = now.strftime("%Y-%m-%d")
+    slot = next((n for n, (a, b) in auto_guide.SLOTS.items() if a <= now.hour < b), None)
+    slot_key = f"{today} {slot}"
+
+    with open(bot.PRODUCTS_JSON_PATH, encoding="utf-8") as f:
+        products = json.load(f)
+
+    if not dry_run and (not slot or any(slot_key in (p.get("guide_slot"), p.get("auto_slot")) for p in products)):
+        print(f"Kuch nahi karna: slot={slot}")
+        return 0
+
+    try:
+        with open(QUEUE_FILE, encoding="utf-8") as f:
+            queue = parse_queue(f.read())
+    except OSError:
+        queue = []
+    state = load_state()
+    done = used_keys(products)
+    pending = [(t, u) for t, u in queue
+               if key_of(u) not in done and state["failed"].get(key_of(u), 0) < MAX_FAILS]
+    print(f"Queue: {len(queue)} link, baaki (naye): {len(pending)}")
+
+    if not pending:
+        print("Queue me naya link nahi -- Buying Guide banate hain.")
+        if not dry_run and slot == "subah":
+            auto_guide.notify("📭 queue.txt me naya link nahi bacha — aaj Buying Guide bani. Naye product links queue.txt me daal dijiye.")
+        return fallback_guide()
+
+    if any(t for t, _u in pending):
+        trends = auto_guide.trending_terms()
+        pending.sort(key=lambda it: season_rank(it[0], now, trends))  # sort stable hai: queue ka kram bana rehta hai
+
+    if dry_run:
+        topic, url = pending[0]
+        print(f"DRY RUN -- agla link: {url}" + (f" (topic: {topic})" if topic else ""))
+        try:
+            product = bot.scrape_product_details(url)
+            print("Page:", (product or {}).get("title", "")[:80], "|", (product or {}).get("price"),
+                  "|", len((product or {}).get("images") or []), "photo")
+        except Exception as e:
+            print("Page scrape fail:", type(e).__name__)
+        if ek_key:
+            print("EarnKaro link:", earnkaro_link(url, ek_key))
+        else:
+            print("EARNKARO_API_KEY set nahi hai.")
+        print("DRY RUN: kuch publish nahi hua.")
+        return 0
+
+    if not ek_key:
+        print("EARNKARO_API_KEY set nahi hai -- queue ka link use nahi kiya, Buying Guide banate hain.")
+        auto_guide.notify("⚠️ GitHub Secret EARNKARO_API_KEY set nahi hai, isliye queue ka link use nahi hua. Secret daaliye.")
+        return fallback_guide()
+
+    ek_failed = []
+
+    def affiliate(u):
+        link = earnkaro_link(u, ek_key)
+        if not link:
+            ek_failed.append(u)
+        return link
+
+    for topic, url in pending[:TRIES]:
+        extra = {"auto_slot": slot_key, "source_url": url}
+        if topic:
+            extra["auto_topic"] = topic
+        try:
+            ok = asyncio.run(bot.process_and_publish(url, extra=extra, affiliate_fn=affiliate))
+        except Exception as e:  # ek link ki galti se poora slot na jaye
+            logging.error("Link fail (%s): %s", url, type(e).__name__)
+            ok = False
+        if ok:
+            if ek_failed:
+                auto_guide.notify(f"⚠️ EarnKaro लिंक नहीं बन पाया, रिव्यू असली लिंक के साथ बना:\n{url}")
+            left = len(pending) - 1
+            if left <= 2:
+                auto_guide.notify(f"📭 queue.txt में सिर्फ़ {left} नया लिंक बचा है — और लिंक जोड़ दीजिए।")
+            return 0
+        if saved_this_slot(url, slot_key):
+            # review ban gaya par push/publish adhura raha: link ko fail na gino, agla slot dobara try karega
+            auto_guide.notify(f"❌ रिव्यू बना पर GitHub पर push नहीं हुआ:\n{url}")
+            return 1
+        k = key_of(url)
+        state["failed"][k] = state["failed"].get(k, 0) + 1
+        save_state(state)
+        auto_guide.notify(f"⚠️ ये लिंक नहीं बन पाया (प्रोडक्ट पेज नहीं खुला, {state['failed'][k]}/{MAX_FAILS}):\n{url}")
+    return fallback_guide()
 
 
 if __name__ == "__main__":
