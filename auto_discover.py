@@ -36,18 +36,23 @@ def parse_search_results(html):
     """Amazon search page से [{'asin','title','rating','reviews'}] -- Sponsored कार्ड हटाकर।"""
     soup = BeautifulSoup(html or "", "html.parser")
     out, seen = [], set()
-    for card in soup.select("div[data-asin]"):
+    cards = soup.select("div[data-asin]")
+    stats = {"cards": len(cards), "no_asin": 0, "sponsored": 0, "no_title": 0}
+    for card in cards:
         asin = (card.get("data-asin") or "").strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{10}", asin) or asin in seen:
+            stats["no_asin"] += 1
             continue
         classes = " ".join(card.get("class") or [])
         text = card.get_text(" ", strip=True)
         if "AdHolder" in classes or card.select_one(".puis-sponsored-label-text, [aria-label*='Sponsored' i]") \
                 or re.search(r"\bSponsored\b", text[:200]):
+            stats["sponsored"] += 1
             continue
         h2 = card.find("h2")
         title = h2.get_text(" ", strip=True) if h2 else ""
         if not title:
+            stats["no_title"] += 1
             continue
         rating = 0.0
         m = re.search(r"(\d(?:\.\d)?)\s*out of 5", text)
@@ -64,6 +69,7 @@ def parse_search_results(html):
                 reviews = int(float(raw[:-1].replace(",", "")) * 1000) if raw[-1] in "Kk" else _num(raw)
         seen.add(asin)
         out.append({"asin": asin, "title": title, "rating": rating, "reviews": reviews})
+    parse_search_results.last_stats = stats
     return out
 
 
@@ -74,6 +80,7 @@ def rank_results(results):
     return sorted(good, key=lambda r: (r["rating"] > 0 and r["reviews"] > 0, r["reviews"]), reverse=True)
 
 
+_gemini_search_blocked = False  # free-tier में grounding quota 0 हो सकता है: एक बार 429 मिले तो आगे कोशिश नहीं
 _amazon_search_blocked = False  # एक बार ब्लॉक मिले तो इस run में बाकी विषयों पर Amazon search दोबारा नहीं
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Za-z0-9]{10})(?:[/?#\"'\s)]|$)")
 
@@ -103,8 +110,15 @@ def amazon_search(topic):
         logging.warning("Amazon ने search पर robot-check दिया (%s)", topic)
         _amazon_search_blocked = True
         return []
-    results = rank_results(parse_search_results(res.text))
-    logging.info("Amazon search '%s': %s प्रोडक्ट मिले", topic, len(results))
+    parsed = parse_search_results(res.text)
+    results = rank_results(parsed)
+    logging.info("Amazon search '%s': %s प्रोडक्ट मिले (parse=%s, %s)", topic, len(results), len(parsed),
+                 getattr(parse_search_results, "last_stats", {}))
+    if not parsed:  # निदान: पेज असल में क्या था (कोई secret नहीं छपता)
+        t = BeautifulSoup(res.text or "", "html.parser").title
+        logging.info("Amazon page diag: status=%s bytes=%s title=%r s-search-result=%s",
+                     res.status_code, len(res.content or b""), (t.get_text(" ", strip=True)[:80] if t else ""),
+                     (res.text or "").count("s-search-result"))
     return results
 
 
@@ -132,7 +146,8 @@ def gemini_search_products(topic):
     पहले grounding के असली search-result links (verified), फिर जवाब के text में लिखे /dp/ लिंक।
     ग़लत ASIN हुआ तो आगे scrape में फेल होकर अपने-आप अगला उम्मीदवार चुना जाता है।
     """
-    if not bot.GEMINI_API_KEY or not bot.GENAI_NEW_SDK:
+    global _gemini_search_blocked
+    if _gemini_search_blocked or not bot.GEMINI_API_KEY or not bot.GENAI_NEW_SDK:
         return []
     try:
         from google.genai import types
@@ -154,6 +169,9 @@ def gemini_search_products(topic):
             except Exception as e:
                 err = str(e)
                 logging.warning("Gemini search '%s' error: %s", model, err[:160])
+                if "RESOURCE_EXHAUSTED" in err:
+                    _gemini_search_blocked = True
+                    return []
                 if ("503" in err or "429" in err or "UNAVAILABLE" in err) and attempt == 0:
                     time.sleep(6)
                     continue
