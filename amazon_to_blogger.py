@@ -347,6 +347,30 @@ def detect_product_category(title_text):
 
     return "Gadgets"
 
+_RETRY_USER_AGENTS = [
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+]
+
+
+def get_with_backoff(session, url, tries=3, timeout=25):
+    """GET jo 429/5xx par ruk kar (5s, 15s...) dobara try karta hai aur har baar alag User-Agent lagata hai."""
+    import random
+    res = None
+    for i in range(tries):
+        if i:
+            session.headers["User-Agent"] = _RETRY_USER_AGENTS[i % len(_RETRY_USER_AGENTS)]
+        res = session.get(url, allow_redirects=True, timeout=timeout)
+        if res.status_code not in (429, 500, 502, 503, 504):
+            return res
+        if i < tries - 1:
+            wait = 5 * (3 ** i) + random.uniform(0, 3)
+            logging.warning("⚠️ HTTP %s — %.0fs ruk kar dobara try (%s/%s)", res.status_code, wait, i + 2, tries)
+            time.sleep(wait)
+    return res
+
+
 def scrape_product_details(url):
     logging.info("🔄 Scraping Product: %s...", url[:60])
     data = {
@@ -389,7 +413,7 @@ def scrape_product_details(url):
         seen_urls.add(candidate)
         try:
             logging.info("🔎 Amazon product page attempt: %s", candidate[:110])
-            attempt = session.get(candidate, allow_redirects=True, timeout=25)
+            attempt = get_with_backoff(session, candidate)
             logging.info("ℹ️ Product page HTTP %s; final host=%s; bytes=%s",
                          attempt.status_code,
                          urllib.parse.urlparse(attempt.url).netloc,

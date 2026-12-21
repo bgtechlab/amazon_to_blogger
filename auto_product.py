@@ -25,13 +25,14 @@ from datetime import datetime
 import requests
 
 import amazon_to_blogger as bot
+import auto_discover
 import auto_guide
 
 QUEUE_FILE = os.getenv("QUEUE_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "queue.txt")
 STATE_PATH = os.path.join("data", "queue_state.json")  # website repo me; kaun se link fail hue
 EARNKARO_URL = "https://ekaro-api.affiliaters.in/api/converter/public"
 TRIES = 3        # ek slot me zyada se zyada itne link try honge
-MAX_FAILS = 2    # itni baar fail hua link queue se hamesha ke liye skip
+MAX_FAILS = 3    # itni baar fail hua link queue se hamesha ke liye skip
 
 
 def key_of(url):
@@ -174,11 +175,22 @@ def main():
                if key_of(u) not in done and state["failed"].get(key_of(u), 0) < MAX_FAILS]
     print(f"Queue: {len(queue)} link, baaki (naye): {len(pending)}")
 
+    discovered = False
     if not pending:
-        print("Queue me naya link nahi -- kuch post nahi hoga.")
-        if not dry_run and slot == "subah":
-            auto_guide.notify("📭 queue.txt में नया लिंक नहीं बचा — आज कोई पोस्ट नहीं बनी। नए प्रोडक्ट लिंक queue.txt में डाल दीजिए।")
-        return skip_slot()
+        # queue khali: bot mausam/trend ke hisaab se khud product chunta hai (Amazon search se)
+        print("Queue me naya link nahi -- khud product chun rahe hain.")
+        try:
+            pending = auto_discover.discover(products, now, done, state["failed"], MAX_FAILS, key_of)
+        except Exception as e:  # discovery ki galti se workflow fail na ho
+            logging.error("Auto discovery fail: %s", type(e).__name__)
+            pending = []
+        discovered = bool(pending)
+        if not pending:
+            print("Auto-pick se bhi koi product nahi mila -- kuch post nahi hoga.")
+            if not dry_run and slot == "subah":
+                auto_guide.notify("📭 queue.txt खाली है और auto-pick को भी कोई प्रोडक्ट नहीं मिला (Amazon ने रोका हो सकता है) — आज कोई पोस्ट नहीं बनी। कुछ लिंक queue.txt में डाल दीजिए।")
+            return skip_slot()
+        print(f"Auto-pick: {len(pending)} उम्मीदवार, topic: {pending[0][0]}")
 
     if any(t for t, _u in pending):
         trends = auto_guide.trending_terms()
@@ -226,7 +238,9 @@ def main():
             if ek_failed:
                 auto_guide.notify(f"⚠️ EarnKaro लिंक नहीं बन पाया, रिव्यू असली लिंक के साथ बना:\n{url}")
             left = len(pending) - 1
-            if left <= 2:
+            if discovered:
+                auto_guide.notify(f"🤖 queue खाली थी, इसलिए बॉट ने खुद प्रोडक्ट चुनकर रिव्यू बनाया ({topic}):\n{url}")
+            elif left <= 2:
                 auto_guide.notify(f"📭 queue.txt में सिर्फ़ {left} नया लिंक बचा है — और लिंक जोड़ दीजिए।")
             return 0
         if saved_this_slot(url, slot_key):
