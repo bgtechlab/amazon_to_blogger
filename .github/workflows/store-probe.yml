@@ -1,0 +1,20 @@
+name: Store probe (diagnostic)
+
+# सिर्फ़ जाँच के लिए: GitHub runner से Amazon/Flipkart/Meesho के पेज खुलते हैं या नहीं। कुछ publish नहीं होता।
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests beautifulsoup4
+      - run: python tools/probe_stores.py
