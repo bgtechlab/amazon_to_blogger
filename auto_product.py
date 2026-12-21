@@ -135,6 +135,21 @@ def earnkaro_link(url, api_key):
     return None
 
 
+def amazon_tagged(url):
+    """Amazon लिंक पर अपना Associates tag (AMAZON_TAG) लगाता है -- EarnKaro Amazon लिंक नहीं बदलता। tag न हो तो None."""
+    tag = os.getenv("AMAZON_TAG", "").strip()
+    host = re.sub(r"^https?://", "", url).split("/")[0].lower()
+    if not tag or not (host == "amazon.in" or host.endswith(".amazon.in")):
+        return None
+    m = re.search(r"/(?:dp|gp/product)/([A-Za-z0-9]{10})", url)
+    return f"https://www.amazon.in/dp/{m.group(1).upper()}?tag={tag}" if m else None
+
+
+def affiliate_link(url, api_key):
+    """Amazon -> अपना Associates tag; बाकी (Flipkart आदि) -> EarnKaro API।"""
+    return amazon_tagged(url) or earnkaro_link(url, api_key)
+
+
 def saved_this_slot(url, slot_key):
     try:
         with open(bot.PRODUCTS_JSON_PATH, encoding="utf-8") as f:
@@ -205,7 +220,9 @@ def main():
                   "|", len((product or {}).get("images") or []), "photo")
         except Exception as e:
             print("Page scrape fail:", type(e).__name__)
-        if ek_key:
+        if amazon_tagged(url):
+            print("Amazon affiliate link:", amazon_tagged(url))
+        elif ek_key:
             print("EarnKaro link:", earnkaro_link(url, ek_key))
         else:
             print("EARNKARO_API_KEY set nahi hai.")
@@ -220,7 +237,7 @@ def main():
     ek_failed = []
 
     def affiliate(u):
-        link = earnkaro_link(u, ek_key)
+        link = affiliate_link(u, ek_key)
         if not link:
             ek_failed.append(u)
         return link
@@ -236,7 +253,7 @@ def main():
             ok = False
         if ok:
             if ek_failed:
-                auto_guide.notify(f"⚠️ EarnKaro लिंक नहीं बन पाया, रिव्यू असली लिंक के साथ बना:\n{url}")
+                auto_guide.notify(f"⚠️ Affiliate लिंक नहीं बन पाया, रिव्यू असली लिंक के साथ बना:\n{url}")
             left = len(pending) - 1
             if discovered:
                 auto_guide.notify(f"🤖 queue खाली थी, इसलिए बॉट ने खुद प्रोडक्ट चुनकर रिव्यू बनाया ({topic}):\n{url}")
