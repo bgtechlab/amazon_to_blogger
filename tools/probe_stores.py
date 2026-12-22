@@ -13,6 +13,7 @@ UAS = {
 }
 Q = "pressure cooker"
 TARGETS = [
+    # (नाम, url, regex)
     ("amazon-search", f"https://www.amazon.in/s?k={Q.replace(' ', '+')}", r"data-asin=\"[A-Z0-9]{10}\""),
     ("flipkart-search", f"https://www.flipkart.com/search?q={Q.replace(' ', '%20')}", r"/p/itm[a-z0-9]+"),
     ("flipkart-search-api", f"https://www.flipkart.com/search?q={Q.replace(' ', '%20')}&otracker=search&marketplace=FLIPKART", r"/p/itm[a-z0-9]+"),
@@ -38,7 +39,29 @@ def probe(name, url, pattern, ua_name):
     return r
 
 
+def dump_flipkart_card():
+    """Flipkart search पेज के पहले 2 प्रोडक्ट कार्ड का HTML (छोटा) -- parser बनाने के लिए।"""
+    s = requests.Session()
+    s.headers.update({"User-Agent": UAS["desktop"], "Accept-Language": "en-IN,en;q=0.9"})
+    r = s.get("https://www.flipkart.com/search?q=pressure%20cooker", timeout=25)
+    soup = BeautifulSoup(r.text, "html.parser")
+    seen = 0
+    for a in soup.find_all("a", href=re.compile(r"/p/itm")):
+        card = a
+        for _ in range(4):  # ऊपर के 4 parent तक
+            if card.parent is not None:
+                card = card.parent
+        html = re.sub(r"\s+", " ", str(card))
+        print("FKCARD-START")
+        print(html[:2500])
+        print("FKCARD-END")
+        seen += 1
+        if seen >= 2:
+            break
+
+
 def main():
+    dump_flipkart_card()
     sample = {}
     for name, url, pat in TARGETS:
         for ua in ("desktop", "mobile"):
