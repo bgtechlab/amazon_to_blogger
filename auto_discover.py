@@ -1,12 +1,15 @@
 """
-Auto product discovery: queue.txt खाली हो तो बॉट खुद प्रोडक्ट चुनता है।
+Auto product discovery: queue.txt खाली हो तो बॉट खुद प्रोडक्ट चुनता है (Amazon और Flipkart से)।
 
 1. मौसम/Google Trends के हिसाब से विषय (auto_guide.TOPICS) चुनता है; जिस विषय पर सबसे पुराना
    (या कभी नहीं) पोस्ट हुआ वह पहले।
-2. Amazon India की search page से उस विषय के असली प्रोडक्ट (ASIN) निकालता है
-   (Sponsored हटाकर, अच्छी rating और ज़्यादा reviews वाले पहले)।
-3. [(topic, https://www.amazon.in/dp/ASIN)] लौटाता है -- आगे का काम (scrape, review, EarnKaro link,
-   publish) auto_product.py वही करता है जो queue के लिंक के लिए करता है।
+2. Store की search page से उस विषय के प्रोडक्ट निकालता है (Sponsored हटाकर, अच्छी rating व ज़्यादा reviews वाले पहले):
+   - Amazon India: search पेज से ASIN -> https://www.amazon.in/dp/ASIN (प्रोडक्ट पेज बाद में खुलता है)।
+   - Flipkart: search पेज से ही नाम/कीमत/फोटो मिल जाते हैं, क्योंकि Flipkart का प्रोडक्ट पेज GitHub runner को
+     429 देता है। इसलिए Flipkart के लिए product dict यहीं बनकर आगे जाता है (दोबारा scrape नहीं होता)।
+3. [(topic, url, product_ya_None)] लौटाता है। आगे का काम (review, affiliate link, publish) auto_product.py करता है।
+
+Meesho GitHub runner को 403 "Access Denied" देता है, इसलिए यहाँ शामिल नहीं (README देखें)।
 """
 import logging
 import re
@@ -19,12 +22,15 @@ from bs4 import BeautifulSoup
 import amazon_to_blogger as bot
 import auto_guide
 
-SEARCH_URL = "https://www.amazon.in/s?"
-MAX_TOPICS = 4        # एक बार में ज़्यादा से ज़्यादा इतने विषय आज़माए जाएँगे
+AMAZON_SEARCH_URL = "https://www.amazon.in/s?"
+FLIPKART_SEARCH_URL = "https://www.flipkart.com/search?"
+STORES = ("amazon", "flipkart")
+MAX_TOPICS = 4        # एक store पर ज़्यादा से ज़्यादा इतने विषय आज़माए जाएँगे
 PER_TOPIC = 4         # हर विषय से इतने उम्मीदवार लिंक
 MIN_RATING = 3.8
 MIN_REVIEWS = 50
 BLOCK_MARKERS = ("robot check", "captcha", "automated access", "enter the characters you see below")
+_blocked = {"amazon": False, "flipkart": False}  # एक बार ब्लॉक मिले तो इस run में उस store की search दोबारा नहीं
 
 
 def _num(text):
@@ -32,6 +38,15 @@ def _num(text):
     return int(digits) if digits else 0
 
 
+def _reviews_from_text(raw):
+    raw = raw.strip()
+    if raw[-1:] in "KkLl":
+        mult = 1000 if raw[-1] in "Kk" else 100000
+        return int(float(raw[:-1].replace(",", "")) * mult)
+    return _num(raw)
+
+
+# ---------------- Amazon ----------------
 def parse_search_results(html):
     """Amazon search page से [{'asin','title','rating','reviews'}] -- Sponsored कार्ड हटाकर।"""
     soup = BeautifulSoup(html or "", "html.parser")
@@ -65,10 +80,10 @@ def parse_search_results(html):
         if not reviews:
             m = re.search(r"\(([\d.,]+[Kk]?)\)", text)
             if m:
-                raw = m.group(1)
-                reviews = int(float(raw[:-1].replace(",", "")) * 1000) if raw[-1] in "Kk" else _num(raw)
+                reviews = _reviews_from_text(m.group(1))
         seen.add(asin)
-        out.append({"asin": asin, "title": title, "rating": rating, "reviews": reviews})
+        out.append({"store": "amazon", "asin": asin, "title": title, "rating": rating, "reviews": reviews,
+                    "url": f"https://www.amazon.in/dp/{asin}", "product": None})
     parse_search_results.last_stats = stats
     return out
 
@@ -80,35 +95,33 @@ def rank_results(results):
     return sorted(good, key=lambda r: (r["rating"] > 0 and r["reviews"] > 0, r["reviews"]), reverse=True)
 
 
-_gemini_search_blocked = False  # free-tier में grounding quota 0 हो सकता है: एक बार 429 मिले तो आगे कोशिश नहीं
-_amazon_search_blocked = False  # एक बार ब्लॉक मिले तो इस run में बाकी विषयों पर Amazon search दोबारा नहीं
-ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Za-z0-9]{10})(?:[/?#\"'\s)]|$)")
-
-
-def amazon_search(topic):
-    """Amazon India search पर topic खोजकर rank किए नतीजे। ब्लॉक/फेल पर [] (और आगे के लिए flag)."""
-    global _amazon_search_blocked
+def _get_search(store, url, ua_index):
     session = requests.Session()
     session.headers.update({
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
-        "User-Agent": bot._RETRY_USER_AGENTS[1],  # desktop page पर search कार्ड ज़्यादा साफ़ मिलते हैं
+        "User-Agent": bot._RETRY_USER_AGENTS[ua_index],
     })
-    url = SEARCH_URL + urllib.parse.urlencode({"k": topic})
     try:
         res = bot.get_with_backoff(session, url, tries=1)
     except requests.RequestException as e:
-        logging.warning("Search fail (%s): %s", topic, type(e).__name__)
-        _amazon_search_blocked = True
-        return []
+        logging.warning("%s search fail: %s", store, type(e).__name__)
+        _blocked[store] = True
+        return None
     if res.status_code >= 400:
-        logging.warning("Amazon search HTTP %s (%s) -- Gemini से ढूँढेंगे", res.status_code, topic)
-        _amazon_search_blocked = True
-        return []
-    head = (res.text or "")[:3000].lower()
-    if any(mk in head for mk in BLOCK_MARKERS):
-        logging.warning("Amazon ने search पर robot-check दिया (%s)", topic)
-        _amazon_search_blocked = True
+        logging.warning("%s search HTTP %s", store, res.status_code)
+        _blocked[store] = True
+        return None
+    if any(mk in (res.text or "")[:3000].lower() for mk in BLOCK_MARKERS):
+        logging.warning("%s ने search पर robot-check दिया", store)
+        _blocked[store] = True
+        return None
+    return res
+
+
+def amazon_search(topic):
+    res = _get_search("amazon", AMAZON_SEARCH_URL + urllib.parse.urlencode({"k": topic}), 1)
+    if res is None:
         return []
     parsed = parse_search_results(res.text)
     results = rank_results(parsed)
@@ -116,90 +129,71 @@ def amazon_search(topic):
                  getattr(parse_search_results, "last_stats", {}))
     if not parsed:  # निदान: पेज असल में क्या था (कोई secret नहीं छपता)
         t = BeautifulSoup(res.text or "", "html.parser").title
-        logging.info("Amazon page diag: status=%s bytes=%s title=%r s-search-result=%s",
-                     res.status_code, len(res.content or b""), (t.get_text(" ", strip=True)[:80] if t else ""),
-                     (res.text or "").count("s-search-result"))
+        logging.info("Amazon page diag: status=%s bytes=%s title=%r", res.status_code, len(res.content or b""),
+                     (t.get_text(" ", strip=True)[:80] if t else ""))
     return results
 
 
-def _asin_from_uri(uri):
-    """Gemini के grounding link (redirect) को खोलकर असली Amazon ASIN निकालता है। न मिले तो ''."""
-    try:
-        m = ASIN_RE.search(uri)
-        if m and "amazon." in uri:
-            return m.group(1).upper()
-        res = requests.get(uri, allow_redirects=False, timeout=15,
-                           headers={"User-Agent": bot._RETRY_USER_AGENTS[1]})
-        loc = res.headers.get("Location", "")
-        if "amazon." in loc:
-            m = ASIN_RE.search(loc)
-            if m:
-                return m.group(1).upper()
-    except requests.RequestException:
-        pass
-    return ""
-
-
-def gemini_search_products(topic):
-    """Gemini + Google Search से Amazon.in के असली प्रोडक्ट पेज ढूँढता है (Amazon की search page नहीं खुलती)।
-
-    पहले grounding के असली search-result links (verified), फिर जवाब के text में लिखे /dp/ लिंक।
-    ग़लत ASIN हुआ तो आगे scrape में फेल होकर अपने-आप अगला उम्मीदवार चुना जाता है।
-    """
-    global _gemini_search_blocked
-    if _gemini_search_blocked or not bot.GEMINI_API_KEY or not bot.GENAI_NEW_SDK:
-        return []
-    try:
-        from google.genai import types
-    except ImportError:
-        return []
-    prompt = (
-        f"Use Google Search to find popular, well-reviewed '{topic}' products sold on Amazon.in (India). "
-        "List 8 different products. For each, give its Amazon.in product page URL in the form "
-        "https://www.amazon.in/dp/<ASIN> exactly as seen in search results. Do not guess or invent ASINs."
-    )
-    client = bot.google_genai.Client(api_key=bot.GEMINI_API_KEY)
-    config = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
-    for model in dict.fromkeys([bot.GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.6-flash"]):
-        res = None
-        for attempt in range(2):
-            try:
-                res = client.models.generate_content(model=model, contents=prompt, config=config)
-                break
-            except Exception as e:
-                err = str(e)
-                logging.warning("Gemini search '%s' error: %s", model, err[:160])
-                if "RESOURCE_EXHAUSTED" in err:
-                    _gemini_search_blocked = True
-                    return []
-                if ("503" in err or "429" in err or "UNAVAILABLE" in err) and attempt == 0:
-                    time.sleep(6)
-                    continue
-                break
-        if res is None:
+# ---------------- Flipkart ----------------
+def parse_flipkart_results(html):
+    """Flipkart search page से कार्ड: नाम (img alt), फोटो, कीमत, rating। प्रोडक्ट पेज खोलने की ज़रूरत नहीं।"""
+    soup = BeautifulSoup(html or "", "html.parser")
+    out, seen = [], set()
+    for card in soup.select("div[data-id]"):
+        a = card.find("a", href=re.compile(r"/p/itm"))
+        if not a:
             continue
-        asins = []
-        for cand in (getattr(res, "candidates", None) or []):
-            gm = getattr(cand, "grounding_metadata", None)
-            for ch in (getattr(gm, "grounding_chunks", None) or []):
-                uri = getattr(getattr(ch, "web", None), "uri", "") or ""
-                a = _asin_from_uri(uri) if uri else ""
-                if a and a not in asins:
-                    asins.append(a)
-        verified = len(asins)
-        for a in re.findall(r"amazon\.in/(?:[\w-]+/)?(?:dp|gp/product)/([A-Za-z0-9]{10})", getattr(res, "text", "") or ""):
-            if a.upper() not in asins:
-                asins.append(a.upper())
-        logging.info("Gemini search '%s': %s ASIN (%s verified)", topic, len(asins), verified)
-        if asins:
-            return [{"asin": a, "title": "", "rating": 0.0, "reviews": 0} for a in asins]
-    return []
+        href = (a.get("href") or "").replace("&amp;", "&")
+        pid_m = re.search(r"[?&]pid=([A-Za-z0-9]+)", href)
+        if not pid_m:
+            continue
+        pid = pid_m.group(1).upper()
+        if pid in seen:
+            continue
+        img = card.find("img", alt=True)
+        title = (img.get("alt") or "").strip() if img else ""
+        src = (img.get("src") or "") if img else ""
+        if not title or not src.startswith("https://"):
+            continue
+        text = card.get_text(" ", strip=True)
+        if re.search(r"(?:^|\s)Ad(?:\s|$)", text[-40:]):  # Flipkart का "Ad" (sponsored) लेबल
+            continue
+        prices = [int(x.replace(",", "")) for x in re.findall(r"₹\s?([\d,]+)", text)]
+        price = min(prices[:2]) if prices else 0  # पहले दो में से कम = बिक्री की कीमत (दूसरा कटा हुआ MRP)
+        rating = 0.0
+        m = re.search(r"(?<![\d.])([1-5]\.\d)(?!\d)", text)
+        if m:
+            rating = float(m.group(1))
+        reviews = 0
+        m = re.search(r"\(([\d.,]+[KkLl]?)\)", text)
+        if m:
+            reviews = _reviews_from_text(m.group(1))
+        seen.add(pid)
+        url = "https://www.flipkart.com" + href.split("?")[0] + f"?pid={pid}"
+        product = {
+            "title": title,
+            "price": f"₹{price:,}" if price else "Check Best Price",
+            "rating": "",
+            "images": [src],
+            "bullets": "",
+            "category": bot.detect_product_category(title),
+        }
+        out.append({"store": "flipkart", "asin": pid, "title": title, "rating": rating, "reviews": reviews,
+                    "url": url, "product": product})
+    return out
 
 
-def search_products(topic):
-    """पहले Amazon search, वह ब्लॉक हो तो Gemini + Google Search।"""
-    results = [] if _amazon_search_blocked else amazon_search(topic)
-    return results or gemini_search_products(topic)
+def flipkart_search(topic):
+    res = _get_search("flipkart", FLIPKART_SEARCH_URL + urllib.parse.urlencode({"q": topic}), 1)
+    if res is None:
+        return []
+    parsed = parse_flipkart_results(res.text)
+    results = rank_results(parsed)
+    logging.info("Flipkart search '%s': %s प्रोडक्ट मिले (parse=%s)", topic, len(results), len(parsed))
+    return results
+
+
+SEARCHERS = {"amazon": amazon_search, "flipkart": flipkart_search}
 
 
 def topic_order(products, now, trends):
@@ -218,23 +212,30 @@ def topic_order(products, now, trends):
     return [name for _k, name in sorted(options)]
 
 
-def discover(products, now, done_keys, failed, max_fails, key_of, trends=None):
-    """[(topic, url)] -- अब तक इस्तेमाल/फेल हो चुके प्रोडक्ट छोड़कर। कुछ न मिले तो []."""
+def discover(products, now, done_keys, failed, max_fails, key_of, trends=None, prefer="amazon"):
+    """[(topic, url, product_ya_None)] -- अब तक इस्तेमाल/फेल हो चुके प्रोडक्ट छोड़कर। कुछ न मिले तो []।
+
+    `prefer` वाला store पहले आज़माया जाता है; वहाँ कुछ न मिले (ब्लॉक/खाली) तो दूसरा store।
+    """
     if trends is None:
         trends = auto_guide.trending_terms()
-    for i, topic in enumerate(topic_order(products, now, trends)[:MAX_TOPICS]):
-        if i:
-            time.sleep(4)  # लगातार search से ब्लॉक का खतरा घटता है
-        found = []
-        for r in search_products(topic):
-            url = f"https://www.amazon.in/dp/{r['asin']}"
-            k = key_of(url)
-            if k in done_keys or failed.get(k, 0) >= max_fails:
-                continue
-            found.append((topic, url))
-            if len(found) >= PER_TOPIC:
+    topics = topic_order(products, now, trends)[:MAX_TOPICS]
+    stores = [prefer] + [s for s in STORES if s != prefer]
+    for store in stores:
+        for i, topic in enumerate(topics):
+            if _blocked[store]:
                 break
-        if found:
-            logging.info("Auto-pick: '%s' के %s उम्मीदवार", topic, len(found))
-            return found
+            if i:
+                time.sleep(4)  # लगातार search से ब्लॉक का खतरा घटता है
+            found = []
+            for r in SEARCHERS[store](topic):
+                k = key_of(r["url"])
+                if k in done_keys or failed.get(k, 0) >= max_fails:
+                    continue
+                found.append((topic, r["url"], r["product"]))
+                if len(found) >= PER_TOPIC:
+                    break
+            if found:
+                logging.info("Auto-pick (%s): '%s' के %s उम्मीदवार", store, topic, len(found))
+                return found
     return []

@@ -20,7 +20,8 @@ import requests
 import amazon_to_blogger as bot
 
 IST = timezone(timedelta(hours=5, minutes=30))
-SLOTS = {"subah": (8, 12), "sham": (18, 22)}  # din me 2 post
+SLOTS = {"s1": (8, 10), "s2": (10, 12), "s3": (12, 14), "s4": (14, 16),
+         "s5": (16, 18), "s6": (18, 20), "s7": (20, 22)}  # IST: din me 7 post (har 2 ghante ka ek slot)
 REPEAT_GAP_DAYS = 14
 TRENDS_URL = "https://trends.google.com/trending/rss?geo=IN"
 

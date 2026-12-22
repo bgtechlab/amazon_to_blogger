@@ -1,7 +1,7 @@
 name: Auto Product Review (guide fallback)
 
 on:
-  # har slot (subah 8-12, sham 6-10 IST) me sirf ek post; GitHub late ho to agli baar ho jati hai
+  # 7 slot (IST 8-22, har 2 ghante ka ek) me har slot me ek post; GitHub late ho to agli baar ho jati hai
   schedule:
     - cron: "17,47 2-16 * * *"
   workflow_dispatch:
@@ -10,6 +10,11 @@ on:
         description: "Sirf test, publish mat karo"
         type: boolean
         default: true
+      store:
+        description: "Auto-pick pehle kis store se (auto = slot ke hisaab se baari-baari)"
+        type: choice
+        options: [auto, amazon, flipkart]
+        default: auto
   push:
     branches: [main]
     paths:
@@ -49,6 +54,7 @@ jobs:
       - name: queue.txt se product review (EarnKaro link), khali ho to buying guide
         working-directory: site
         env:
+          PREFER_STORE: ${{ inputs.store == 'auto' && '' || inputs.store }}
           DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
           AMAZON_TAG: ${{ vars.AMAZON_TAG }}
           EARNKARO_API_KEY: ${{ secrets.EARNKARO_API_KEY }}

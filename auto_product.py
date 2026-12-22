@@ -171,6 +171,10 @@ def main():
     today = now.strftime("%Y-%m-%d")
     slot = next((n for n, (a, b) in auto_guide.SLOTS.items() if a <= now.hour < b), None)
     slot_key = f"{today} {slot}"
+    slot_index = list(auto_guide.SLOTS).index(slot) if slot else 0  # store बारी-बारी: Amazon, Flipkart, Amazon...
+    prefer_store = os.getenv("PREFER_STORE", "").strip().lower()  # test के लिए: amazon / flipkart; खाली = बारी-बारी
+    if prefer_store not in auto_discover.STORES:
+        prefer_store = auto_discover.STORES[slot_index % len(auto_discover.STORES)]
 
     with open(bot.PRODUCTS_JSON_PATH, encoding="utf-8") as f:
         products = json.load(f)
@@ -186,7 +190,7 @@ def main():
         queue = []
     state = load_state()
     done = used_keys(products)
-    pending = [(t, u) for t, u in queue
+    pending = [(t, u, None) for t, u in queue
                if key_of(u) not in done and state["failed"].get(key_of(u), 0) < MAX_FAILS]
     print(f"Queue: {len(queue)} link, baaki (naye): {len(pending)}")
 
@@ -195,27 +199,28 @@ def main():
         # queue khali: bot mausam/trend ke hisaab se khud product chunta hai (Amazon search se)
         print("Queue me naya link nahi -- khud product chun rahe hain.")
         try:
-            pending = auto_discover.discover(products, now, done, state["failed"], MAX_FAILS, key_of)
+            pending = auto_discover.discover(products, now, done, state["failed"], MAX_FAILS, key_of,
+                                             prefer=prefer_store)
         except Exception as e:  # discovery ki galti se workflow fail na ho
             logging.error("Auto discovery fail: %s", type(e).__name__)
             pending = []
         discovered = bool(pending)
         if not pending:
             print("Auto-pick se bhi koi product nahi mila -- kuch post nahi hoga.")
-            if not dry_run and slot == "subah":
+            if not dry_run and slot == next(iter(auto_guide.SLOTS)):
                 auto_guide.notify("📭 queue.txt खाली है और auto-pick को भी कोई प्रोडक्ट नहीं मिला (Amazon ने रोका हो सकता है) — आज कोई पोस्ट नहीं बनी। कुछ लिंक queue.txt में डाल दीजिए।")
             return skip_slot()
         print(f"Auto-pick: {len(pending)} उम्मीदवार, topic: {pending[0][0]}")
 
-    if any(t for t, _u in pending):
+    if any(t for t, _u, _p in pending):
         trends = auto_guide.trending_terms()
         pending.sort(key=lambda it: season_rank(it[0], now, trends))  # sort stable hai: queue ka kram bana rehta hai
 
     if dry_run:
-        topic, url = pending[0]
+        topic, url, prefetched = pending[0]
         print(f"DRY RUN -- agla link: {url}" + (f" (topic: {topic})" if topic else ""))
         try:
-            product = bot.scrape_product_details(url)
+            product = prefetched or bot.scrape_product_details(url)
             print("Page:", (product or {}).get("title", "")[:80], "|", (product or {}).get("price"),
                   "|", len((product or {}).get("images") or []), "photo")
         except Exception as e:
@@ -242,12 +247,12 @@ def main():
             ek_failed.append(u)
         return link
 
-    for topic, url in pending[:TRIES]:
+    for topic, url, prefetched in pending[:TRIES]:
         extra = {"auto_slot": slot_key, "source_url": url}
         if topic:
             extra["auto_topic"] = topic
         try:
-            ok = asyncio.run(bot.process_and_publish(url, extra=extra, affiliate_fn=affiliate))
+            ok = asyncio.run(bot.process_and_publish(url, extra=extra, affiliate_fn=affiliate, product=prefetched))
         except Exception as e:  # ek link ki galti se poora slot na jaye
             logging.error("Link fail (%s): %s", url, type(e).__name__)
             ok = False

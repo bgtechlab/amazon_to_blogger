@@ -1134,8 +1134,9 @@ def send_product_post_to_buffer(image_url, title, caption, buy_url):
 
 
 # ================= 6. MAIN PROCESS =================
-async def process_and_publish(buy_url, extra=None, affiliate_fn=None):
-    product = scrape_product_details(buy_url)
+async def process_and_publish(buy_url, extra=None, affiliate_fn=None, product=None):
+    # product pehle se mila ho (jaise Flipkart search listing se) to product page dobara scrape nahi hota
+    product = product or scrape_product_details(buy_url)
     blocked_titles = {"", "Best Deal Online", "Amazon.in", "Online Shopping", "Flipkart store 2", "Robot Check"}
     if not product or product.get("title", "").strip() in blocked_titles:
         logging.error("❌ Product scraping failed (store ne block kiya ho sakta hai) — skip kar rahe hain.")
