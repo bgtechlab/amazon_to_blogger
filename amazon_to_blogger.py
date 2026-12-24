@@ -53,7 +53,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 BUFFER_ACCESS_TOKEN = os.getenv("BUFFER_ACCESS_TOKEN", "").strip()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.6-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
 
 # Groq (Gemini ke baad fallback)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip().strip('"').strip("'")
@@ -580,7 +580,7 @@ def call_groq(prompt):
 def get_ai_response(prompt):
     # 1) Pehle Gemini try karo (with model fallbacks)
     if GEMINI_SDK_AVAILABLE and GEMINI_API_KEY:
-        gemini_candidate_models = list(OrderedDict.fromkeys([GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.6-flash"]))
+        gemini_candidate_models = list(OrderedDict.fromkeys([GEMINI_MODEL, "gemini-3.1-flash-lite", "gemini-3.6-flash"]))
         for m_name in gemini_candidate_models:
           for attempt in range(3):  # 503/429 (high demand) par thoda ruk kar dobara try
             try:
