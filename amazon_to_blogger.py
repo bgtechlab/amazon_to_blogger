@@ -60,7 +60,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip().strip('"').strip("'")
 if GROQ_API_KEY and not GROQ_API_KEY.isascii():
     logging.warning("⚠️ GROQ_API_KEY me galat (non-English) characters hain — .env me asli key (gsk_...) daalein. Groq skip hoga.")
     GROQ_API_KEY = ""
-GROQ_MODEL = os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
+GROQ_MODEL = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 # TechGlow-India (YouTube video bot) trigger - optional
@@ -549,7 +549,7 @@ def call_groq(prompt):
     """Groq API (OpenAI-compatible). Fail hone par "" return karta hai."""
     if not GROQ_API_KEY:
         return ""
-    groq_models = list(OrderedDict.fromkeys([GROQ_MODEL, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]))
+    groq_models = list(OrderedDict.fromkeys([GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b"]))
     for m_name in groq_models:
         try:
             res = requests.post(
